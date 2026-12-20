@@ -18,7 +18,7 @@ use glam::{Mat4, Vec3};
 use winit::{
     application::ApplicationHandler,
     dpi::{LogicalSize, PhysicalPosition, PhysicalSize},
-    event::{DeviceEvent, DeviceId, ElementState, MouseScrollDelta, WindowEvent},
+    event::{DeviceEvent, DeviceId, ElementState, MouseButton, MouseScrollDelta, WindowEvent},
     event_loop::{ActiveEventLoop, DeviceEvents, EventLoop},
     keyboard::{KeyCode, PhysicalKey},
     window::{CursorGrabMode, Window, WindowId},
@@ -89,6 +89,31 @@ impl Camera {
         self.pitch = (self.pitch - delta.1 as f32 * SENSITIVITY).clamp(-1.55, 1.55);
     }
 
+    fn ground_pivot(&self, ground_z: f32) -> Vec3 {
+        let heading = self.heading();
+        let distance = (ground_z - self.position.z) / heading.z;
+        if distance.is_finite() && distance > 0.0 {
+            self.position + heading * distance
+        } else {
+            self.position + heading * (self.speed * 7.0).max(0.01)
+        }
+    }
+
+    fn orbit(&mut self, pivot: Vec3, delta: (f64, f64)) {
+        let distance = self.position.distance(pivot);
+        self.look(delta);
+        self.position = pivot - self.heading() * distance;
+    }
+
+    fn pan(&mut self, delta: (f64, f64), ground_z: f32, viewport_height: u32) {
+        let distance = self.position.distance(self.ground_pivot(ground_z));
+        let units_per_pixel =
+            2.0 * distance * 31_f32.to_radians().tan() / viewport_height.max(1) as f32;
+        let right = self.heading().cross(Vec3::Z).normalize_or_zero();
+        let forward = (self.heading() * Vec3::new(1.0, 1.0, 0.0)).normalize_or_zero();
+        self.position += (-right * delta.0 as f32 + forward * delta.1 as f32) * units_per_pixel;
+    }
+
     fn view(&self) -> Mat4 {
         glam::camera::rh::view::look_to_mat4(self.position, self.heading(), Vec3::Z)
     }
@@ -141,9 +166,49 @@ struct Viewer {
     renderer: Renderer,
     camera: Camera,
     captured: bool,
+    ground_z: f32,
+    cursor: Option<PhysicalPosition<f64>>,
+    drag: Option<Drag>,
+    zoom: Option<Zoom>,
+    ctrl_down: bool,
     keys: Keys,
     last_frame: Instant,
     occluded: bool,
+}
+
+#[derive(Clone, Copy)]
+enum Drag {
+    Orbit { pivot: Vec3 },
+    Pan,
+}
+
+struct Zoom {
+    pivot: Vec3,
+    target_distance: f32,
+}
+
+impl Zoom {
+    fn new(camera: &Camera, ground_z: f32) -> Self {
+        let pivot = camera.ground_pivot(ground_z);
+        Self {
+            pivot,
+            target_distance: camera.position.distance(pivot),
+        }
+    }
+
+    fn scroll(&mut self, lines: f32) {
+        self.target_distance = (self.target_distance * 1.16_f32.powf(-lines)).clamp(0.00005, 1.0e9);
+    }
+
+    fn step(&self, camera: &mut Camera, seconds: f32) -> bool {
+        let distance = camera.position.distance(self.pivot);
+        let blend = 1.0 - (-14.0 * seconds).exp();
+        let next = distance + (self.target_distance - distance) * blend;
+        let finished = (next - self.target_distance).abs() <= self.target_distance * 0.0005;
+        camera.position =
+            self.pivot - camera.heading() * if finished { self.target_distance } else { next };
+        finished
+    }
 }
 
 impl Viewer {
@@ -174,6 +239,10 @@ impl Viewer {
         }
         self.window.set_cursor_visible(!enabled);
         self.captured = enabled;
+        self.drag = None;
+        self.zoom = None;
+        self.cursor = None;
+        self.ctrl_down = false;
         self.keys = Keys::default();
         self.last_frame = Instant::now();
     }
@@ -201,6 +270,7 @@ impl ApplicationHandler for App {
                 )?,
             );
             let camera = Camera::overview(&scene, window.inner_size());
+            let ground_z = scene.grid_z as f32;
             let renderer = Renderer::new(window.clone(), scene)?;
             event_loop.listen_device_events(DeviceEvents::WhenFocused);
             Ok(Viewer {
@@ -208,6 +278,11 @@ impl ApplicationHandler for App {
                 renderer,
                 camera,
                 captured: false,
+                ground_z,
+                cursor: None,
+                drag: None,
+                zoom: None,
+                ctrl_down: false,
                 keys: Keys::default(),
                 last_frame: Instant::now(),
                 occluded: false,
@@ -254,8 +329,48 @@ impl ApplicationHandler for App {
                 if event.physical_key == PhysicalKey::Code(KeyCode::Tab) && pressed && !event.repeat
                 {
                     viewer.capture(!viewer.captured);
-                } else if viewer.captured {
-                    viewer.keys.set(event.physical_key, pressed);
+                } else {
+                    if matches!(
+                        event.physical_key,
+                        PhysicalKey::Code(KeyCode::ControlLeft | KeyCode::ControlRight)
+                    ) {
+                        viewer.ctrl_down = pressed;
+                    }
+                    if viewer.captured {
+                        viewer.keys.set(event.physical_key, pressed);
+                    }
+                }
+            }
+            WindowEvent::CursorMoved { position, .. } if !viewer.captured => {
+                if let (Some(previous), Some(drag)) = (viewer.cursor, viewer.drag) {
+                    let delta = (position.x - previous.x, position.y - previous.y);
+                    match drag {
+                        Drag::Orbit { pivot } => viewer.camera.orbit(pivot, delta),
+                        Drag::Pan => viewer.camera.pan(
+                            delta,
+                            viewer.ground_z,
+                            viewer.window.inner_size().height,
+                        ),
+                    }
+                }
+                viewer.cursor = Some(position);
+            }
+            WindowEvent::MouseInput {
+                state,
+                button: MouseButton::Left,
+                ..
+            } if !viewer.captured => {
+                if state == ElementState::Released {
+                    viewer.drag = None;
+                } else if !viewer.renderer.ui_wants_mouse() {
+                    viewer.zoom = None;
+                    viewer.drag = Some(if viewer.ctrl_down {
+                        Drag::Pan
+                    } else {
+                        Drag::Orbit {
+                            pivot: viewer.camera.ground_pivot(viewer.ground_z),
+                        }
+                    });
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
@@ -266,6 +381,11 @@ impl ApplicationHandler for App {
                 if viewer.captured {
                     viewer.camera.speed =
                         (viewer.camera.speed * 1.3_f32.powf(lines)).clamp(0.00005, 240.0);
+                } else if !viewer.renderer.ui_wants_mouse() {
+                    let zoom = viewer
+                        .zoom
+                        .get_or_insert_with(|| Zoom::new(&viewer.camera, viewer.ground_z));
+                    zoom.scroll(lines);
                 }
             }
             WindowEvent::RedrawRequested if !viewer.occluded => {
@@ -275,6 +395,10 @@ impl ApplicationHandler for App {
                         viewer.keys,
                         (now - viewer.last_frame).as_secs_f32().min(0.05),
                     );
+                } else if let Some(zoom) = &viewer.zoom
+                    && zoom.step(&mut viewer.camera, (now - viewer.last_frame).as_secs_f32())
+                {
+                    viewer.zoom = None;
                 }
                 viewer.last_frame = now;
                 if let Err(error) = viewer.renderer.draw(
@@ -308,8 +432,17 @@ impl ApplicationHandler for App {
                 latest = Some(update);
             }
             if let Some(update) = latest {
-                match update.and_then(|scene| viewer.renderer.replace_scene(scene)) {
-                    Ok(()) => viewer.renderer.set_technology_error(None),
+                let update = update.and_then(|scene| {
+                    let ground_z = scene.grid_z as f32;
+                    viewer.renderer.replace_scene(scene)?;
+                    Ok(ground_z)
+                });
+                match update {
+                    Ok(ground_z) => {
+                        viewer.ground_z = ground_z;
+                        viewer.zoom = None;
+                        viewer.renderer.set_technology_error(None);
+                    }
                     Err(error) => viewer
                         .renderer
                         .set_technology_error(Some(format!("{error:#}"))),
@@ -431,6 +564,40 @@ mod tests {
         keys.set(PhysicalKey::Code(KeyCode::ShiftLeft), true);
         camera.fly(keys, 1.0);
         assert_eq!(camera.position, start - Vec3::Z * camera.speed * 4.0);
+    }
+
+    #[test]
+    fn unlocked_camera_orbits_pans_and_zooms_around_grid() {
+        let scene = fixture_scene();
+        let mut camera = Camera::overview(&scene, PhysicalSize::new(1280, 800));
+        let ground_z = scene.grid_z as f32;
+        let pivot = camera.ground_pivot(ground_z);
+        let distance = camera.position.distance(pivot);
+
+        camera.orbit(pivot, (120.0, -50.0));
+        assert!((camera.position.distance(pivot) - distance).abs() < 0.0001);
+        assert!((camera.ground_pivot(ground_z) - pivot).length() < 0.0001);
+
+        let before_pan = camera.position;
+        camera.pan((40.0, 20.0), ground_z, 800);
+        assert!((camera.position.z - before_pan.z).abs() < 0.0001);
+        assert!(camera.position.distance(before_pan) > 0.0);
+
+        let pivot = camera.ground_pivot(ground_z);
+        let distance = camera.position.distance(pivot);
+        let heading = camera.heading();
+        let mut zoom = Zoom::new(&camera, ground_z);
+        zoom.scroll(1.0);
+        let mut finished = false;
+        for _ in 0..60 {
+            finished = zoom.step(&mut camera, 1.0 / 60.0);
+            if finished {
+                break;
+            }
+        }
+        assert!(finished);
+        assert!((camera.position.distance(pivot) - distance / 1.16).abs() < 0.0001);
+        assert_eq!(camera.heading(), heading);
     }
 
     #[test]

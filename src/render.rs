@@ -145,6 +145,10 @@ impl Renderer {
         self.ui.event(&self.window, event)
     }
 
+    pub fn ui_wants_mouse(&self) -> bool {
+        self.ui.wants_mouse()
+    }
+
     pub fn draw(&mut self, view: Mat4, eye: Vec3, captured: bool) -> Result<()> {
         let Some(attachments) = self.attachments.as_ref() else {
             return Ok(());

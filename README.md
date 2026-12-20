@@ -22,10 +22,12 @@ cargo run --release -- /path/to/chip.gds --tech /path/to/chip-tech.toml
 | --- | --- |
 | Tab | Lock or release the cursor |
 | Mouse | Look around while locked |
+| Left drag | Orbit around the grid in unlocked mode |
+| Left Ctrl + drag | Pan across the grid in unlocked mode |
 | W, A, S, D | Move horizontally |
 | Space / Left Ctrl | Move up / down |
 | Shift | Boost speed |
-| Scroll wheel | Change speed while locked |
+| Scroll wheel | Change speed while locked; zoom while unlocked |
 
 ## Technology files
 

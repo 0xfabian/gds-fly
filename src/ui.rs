@@ -148,6 +148,10 @@ impl Interface {
         Ok(())
     }
 
+    pub fn wants_mouse(&self) -> bool {
+        self.context.io().want_capture_mouse()
+    }
+
     pub fn draw(
         &mut self,
         commands: &mut wgpu::CommandEncoder,
