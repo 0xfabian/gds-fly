@@ -1,0 +1,21 @@
+[package]
+name = "gds-fly"
+version = "0.2.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1"
+bytemuck = { version = "1", features = ["derive"] }
+glam = "0.33"
+pollster = "1"
+wgpu = { version = "30", default-features = false, features = ["std", "vulkan", "wgsl"] }
+winit = { version = "0.30", default-features = false, features = ["rwh_06", "wayland", "wayland-dlopen", "x11"] }
+dear-imgui-rs = "=0.18.0"
+dear-imgui-wgpu = "=0.18.0"
+dear-imgui-winit = "=0.18.0"
+serde = { version = "1", features = ["derive"] }
+toml = "1"
+libc = "0.2"
+
+[profile.dev]
+opt-level = 2

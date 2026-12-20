@@ -1,0 +1,276 @@
+name = "SKY130"
+
+# GDS layer/datatype names are independent of physical structures.
+
+[[masks]]
+id = "nwell"
+gds = [64, 20]
+
+[[masks]]
+id = "diff"
+gds = [65, 20]
+
+[[masks]]
+id = "tap"
+gds = [65, 44]
+
+[[masks]]
+id = "poly"
+gds = [66, 20]
+
+[[masks]]
+id = "licon"
+gds = [66, 44]
+
+[[masks]]
+id = "li1"
+gds = [67, 20]
+
+[[masks]]
+id = "mcon"
+gds = [67, 44]
+
+[[masks]]
+id = "metal1"
+gds = [68, 20]
+
+[[masks]]
+id = "via1"
+gds = [68, 44]
+
+[[masks]]
+id = "metal2"
+gds = [69, 20]
+
+[[masks]]
+id = "via2"
+gds = [69, 44]
+
+[[masks]]
+id = "metal3"
+gds = [70, 20]
+
+[[masks]]
+id = "via3"
+gds = [70, 44]
+
+[[masks]]
+id = "metal4"
+gds = [71, 20]
+
+[[masks]]
+id = "via4"
+gds = [71, 44]
+
+[[masks]]
+id = "metal5"
+gds = [72, 20]
+
+[[masks]]
+id = "prboundary"
+gds = [235, 4]
+
+[[materials]]
+id = "nwell"
+color = [0.271, 0.522, 0.533]
+opacity = 1.0
+
+[[materials]]
+id = "diff"
+color = [0.722, 0.733, 0.149]
+opacity = 1.0
+
+[[materials]]
+id = "tap"
+color = [0.980, 0.741, 0.184]
+opacity = 1.0
+
+[[materials]]
+id = "poly"
+color = [0.984, 0.286, 0.204]
+opacity = 1.0
+
+[[materials]]
+id = "licon"
+color = [0.659, 0.600, 0.518]
+opacity = 1.0
+
+[[materials]]
+id = "li1"
+color = [0.835, 0.706, 0.514]
+opacity = 1.0
+
+[[materials]]
+id = "mcon"
+color = [0.741, 0.682, 0.576]
+opacity = 1.0
+
+[[materials]]
+id = "metal1"
+color = [0.514, 0.647, 0.596]
+opacity = 1.0
+
+[[materials]]
+id = "via1"
+color = [0.678, 0.725, 0.675]
+opacity = 1.0
+
+[[materials]]
+id = "metal2"
+color = [0.827, 0.525, 0.608]
+opacity = 1.0
+
+[[materials]]
+id = "via2"
+color = [0.722, 0.682, 0.773]
+opacity = 1.0
+
+[[materials]]
+id = "metal3"
+color = [0.471, 0.553, 0.733]
+opacity = 1.0
+
+[[materials]]
+id = "via3"
+color = [0.647, 0.741, 0.725]
+opacity = 1.0
+
+[[materials]]
+id = "metal4"
+color = [0.557, 0.753, 0.486]
+opacity = 1.0
+
+[[materials]]
+id = "via4"
+color = [0.725, 0.761, 0.612]
+opacity = 1.0
+
+[[materials]]
+id = "metal5"
+color = [0.843, 0.600, 0.129]
+opacity = 1.0
+
+[[materials]]
+id = "silicon"
+color = [0.157, 0.157, 0.157]
+opacity = 0.8
+
+# Structures are evaluated by dependency, regardless of declaration order.
+[[structures]]
+id = "substrate"
+name = "P-substrate"
+material = "silicon"
+footprint = { op = "blanket", margin_fraction = 0.04 }
+height = { kind = "fixed", bottom_um = -0.1748, top_um = 0.3252 }
+
+[[structures]]
+id = "nwell"
+name = "N-well"
+material = "nwell"
+footprint = { op = "mask", mask = "nwell" }
+height = { kind = "fixed", bottom_um = 0.0000, top_um = 0.2062 }
+
+[[structures]]
+id = "diff"
+name = "Diffusion"
+material = "diff"
+footprint = { op = "mask", mask = "diff" }
+height = { kind = "fixed", bottom_um = 0.2062, top_um = 0.3262 }
+
+[[structures]]
+id = "tap"
+name = "Tap"
+material = "tap"
+footprint = { op = "mask", mask = "tap" }
+height = { kind = "fixed", bottom_um = 0.2062, top_um = 0.3262 }
+
+[[structures]]
+id = "poly"
+name = "Poly"
+material = "poly"
+footprint = { op = "mask", mask = "poly" }
+height = { kind = "fixed", bottom_um = 0.3262, top_um = 0.5062 }
+
+[[structures]]
+id = "licon"
+name = "Licon"
+material = "licon"
+footprint = { op = "mask", mask = "licon" }
+height = { kind = "contact", top = { kind = "structure", structure = "li1", face = "bottom" }, land_on = ["poly", "diff", "tap"], fallback_bottom_um = 0.3262 }
+
+[[structures]]
+id = "li1"
+name = "Local interconnect"
+material = "li1"
+footprint = { op = "mask", mask = "li1" }
+height = { kind = "fixed", bottom_um = 0.9361, top_um = 1.0361 }
+
+[[structures]]
+id = "mcon"
+name = "Mcon"
+material = "mcon"
+footprint = { op = "mask", mask = "mcon" }
+height = { kind = "between", bottom = { kind = "structure", structure = "li1", face = "top" }, top = { kind = "structure", structure = "metal1", face = "bottom" } }
+
+[[structures]]
+id = "metal1"
+name = "Metal 1"
+material = "metal1"
+footprint = { op = "mask", mask = "metal1" }
+height = { kind = "fixed", bottom_um = 1.3761, top_um = 1.7361 }
+
+[[structures]]
+id = "via1"
+name = "Via 1"
+material = "via1"
+footprint = { op = "mask", mask = "via1" }
+height = { kind = "between", bottom = { kind = "structure", structure = "metal1", face = "top" }, top = { kind = "structure", structure = "metal2", face = "bottom" } }
+
+[[structures]]
+id = "metal2"
+name = "Metal 2"
+material = "metal2"
+footprint = { op = "mask", mask = "metal2" }
+height = { kind = "fixed", bottom_um = 2.0061, top_um = 2.3661 }
+
+[[structures]]
+id = "via2"
+name = "Via 2"
+material = "via2"
+footprint = { op = "mask", mask = "via2" }
+height = { kind = "between", bottom = { kind = "structure", structure = "metal2", face = "top" }, top = { kind = "structure", structure = "metal3", face = "bottom" } }
+
+[[structures]]
+id = "metal3"
+name = "Metal 3"
+material = "metal3"
+footprint = { op = "mask", mask = "metal3" }
+height = { kind = "fixed", bottom_um = 2.7861, top_um = 3.6311 }
+
+[[structures]]
+id = "via3"
+name = "Via 3"
+material = "via3"
+footprint = { op = "mask", mask = "via3" }
+height = { kind = "between", bottom = { kind = "structure", structure = "metal3", face = "top" }, top = { kind = "structure", structure = "metal4", face = "bottom" } }
+
+[[structures]]
+id = "metal4"
+name = "Metal 4"
+material = "metal4"
+footprint = { op = "mask", mask = "metal4" }
+height = { kind = "fixed", bottom_um = 4.0211, top_um = 4.8661 }
+
+[[structures]]
+id = "via4"
+name = "Via 4"
+material = "via4"
+footprint = { op = "mask", mask = "via4" }
+height = { kind = "between", bottom = { kind = "structure", structure = "metal4", face = "top" }, top = { kind = "structure", structure = "metal5", face = "bottom" } }
+
+[[structures]]
+id = "metal5"
+name = "Metal 5"
+material = "metal5"
+footprint = { op = "mask", mask = "metal5" }
+height = { kind = "fixed", bottom_um = 5.3711, top_um = 6.6311 }
