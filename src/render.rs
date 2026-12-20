@@ -31,10 +31,42 @@ pub struct Renderer {
     attachments: Option<SceneAttachments>,
     fps: FrameRate,
     ui: Interface,
+    scene_bottom: f32,
+}
+
+#[derive(Clone, Copy)]
+pub struct ProjectionMode {
+    pub blend: f32,
+    pub scale: f32,
+}
+
+impl ProjectionMode {
+    fn matrix(self, aspect: f32, far: f32) -> Mat4 {
+        let focal = 31_f32.to_radians().tan().recip();
+        let near = 0.00005;
+        let blend = self.blend;
+        let scale = self.scale;
+        Mat4::from_cols(
+            Vec4::new(focal / aspect, 0.0, 0.0, 0.0),
+            Vec4::new(0.0, focal, 0.0, 0.0),
+            Vec4::new(0.0, 0.0, blend * scale / (far - near), blend - 1.0),
+            Vec4::new(
+                0.0,
+                0.0,
+                (1.0 - blend) * near + blend * scale * far / (far - near),
+                blend * scale,
+            ),
+        )
+    }
 }
 
 impl Renderer {
     pub fn new(window: Arc<Window>, scene: PhysicalScene) -> Result<Self> {
+        let scene_bottom = scene
+            .structures
+            .iter()
+            .map(|s| s.bottom)
+            .fold(0.0_f32, f32::min);
         let instance = vulkan_instance();
         let surface = instance
             .create_surface(window.clone())
@@ -78,6 +110,7 @@ impl Renderer {
             attachments: None,
             fps: FrameRate::default(),
             ui,
+            scene_bottom,
         };
         renderer.resize(size);
         Ok(renderer)
@@ -113,6 +146,11 @@ impl Renderer {
     }
 
     pub fn replace_scene(&mut self, mut scene: PhysicalScene) -> Result<()> {
+        let scene_bottom = scene
+            .structures
+            .iter()
+            .map(|s| s.bottom)
+            .fold(0.0_f32, f32::min);
         let visible: std::collections::HashMap<_, _> = self
             .gpu
             .structures
@@ -136,6 +174,7 @@ impl Renderer {
         gpu.structures.explode = self.gpu.structures.explode;
         gpu.structures.dirty = true;
         self.gpu = gpu;
+        self.scene_bottom = scene_bottom;
         self.ui.set_placements(placements);
         self.ui.set_error(None);
         Ok(())
@@ -149,7 +188,13 @@ impl Renderer {
         self.ui.wants_mouse()
     }
 
-    pub fn draw(&mut self, view: Mat4, eye: Vec3, captured: bool) -> Result<()> {
+    pub fn draw(
+        &mut self,
+        view: Mat4,
+        eye: Vec3,
+        captured: bool,
+        mode: ProjectionMode,
+    ) -> Result<()> {
         let Some(attachments) = self.attachments.as_ref() else {
             return Ok(());
         };
@@ -183,11 +228,8 @@ impl Renderer {
         });
         let mut commands = self.gpu.device.create_command_encoder(&Default::default());
         let aspect = self.config.width as f32 / self.config.height as f32;
-        let projection = glam::camera::rh::proj::directx::perspective_infinite_reverse(
-            62_f32.to_radians(),
-            aspect,
-            0.00005,
-        );
+        let far = (eye.z - self.scene_bottom).max(0.0) + mode.scale * 4.0 + 10.0;
+        let projection = mode.matrix(aspect, far);
         self.gpu.update_structures();
         self.gpu.grid.update(
             &self.gpu.queue,
@@ -195,6 +237,7 @@ impl Renderer {
             projection,
             view,
             [self.config.width, self.config.height],
+            mode,
         );
         self.gpu.encode(
             &mut commands,
@@ -825,6 +868,46 @@ mod tests {
     use gds_fly::{scene::Scene, technology::Technology};
 
     #[test]
+    fn projection_blends_to_axis_aligned_orthographic_view() {
+        let perspective = ProjectionMode {
+            blend: 0.0,
+            scale: 12.0,
+        }
+        .matrix(1.5, 100.0);
+        let expected = glam::camera::rh::proj::directx::perspective_infinite_reverse(
+            62_f32.to_radians(),
+            1.5,
+            0.00005,
+        );
+        assert!(
+            (perspective - expected)
+                .to_cols_array()
+                .iter()
+                .all(|v| v.abs() < 0.00001)
+        );
+
+        let ortho = ProjectionMode {
+            blend: 1.0,
+            scale: 12.0,
+        }
+        .matrix(1.5, 100.0);
+        let near = ortho * Vec3::new(1.0, 2.0, -3.0).extend(1.0);
+        let far = ortho * Vec3::new(1.0, 2.0, -30.0).extend(1.0);
+        assert!((near.x / near.w - far.x / far.w).abs() < 0.00001);
+        assert!((near.y / near.w - far.y / far.w).abs() < 0.00001);
+        assert!(near.z / near.w > far.z / far.w);
+
+        // When the camera is one orthographic scale above the grid, a point
+        // on that grid keeps its screen position as perspective is introduced.
+        let grid_point = Vec3::new(1.0, 2.0, -12.0).extend(1.0);
+        let ortho_point = ortho * grid_point;
+        for blend in [0.0, 0.25, 0.5, 0.75, 1.0] {
+            let clip = ProjectionMode { blend, scale: 12.0 }.matrix(1.5, 100.0) * grid_point;
+            assert!((clip.x / clip.w - ortho_point.x / ortho_point.w).abs() < 0.00001);
+            assert!((clip.y / clip.w - ortho_point.y / ortho_point.w).abs() < 0.00001);
+        }
+    }
+    #[test]
     fn frustum_test_handles_transformed_instance_bounds() {
         let frustum = Frustum::new(Mat4::IDENTITY);
         assert!(frustum.contains(Vec3::new(0.0, 0.0, 0.5), Vec3::splat(0.2)));
@@ -934,6 +1017,10 @@ mod tests {
                 projection,
                 view_matrix,
                 [size.width, size.height],
+                ProjectionMode {
+                    blend: 0.0,
+                    scale: 1.0,
+                },
             );
             gpu.encode(
                 &mut commands,

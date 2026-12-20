@@ -14,7 +14,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use gds_fly::{gds::Library, geometry::PhysicalScene, scene::Scene, technology::Technology};
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Quat, Vec3};
 use winit::{
     application::ApplicationHandler,
     dpi::{LogicalSize, PhysicalPosition, PhysicalSize},
@@ -24,8 +24,9 @@ use winit::{
     window::{CursorGrabMode, Window, WindowId},
 };
 
-use render::Renderer;
+use render::{ProjectionMode, Renderer};
 
+#[derive(Clone, Copy)]
 struct Camera {
     position: Vec3,
     yaw: f32,
@@ -34,6 +35,15 @@ struct Camera {
 }
 
 impl Camera {
+    fn top_down(position: Vec3, speed: f32) -> Self {
+        Self {
+            position,
+            yaw: std::f32::consts::FRAC_PI_2,
+            pitch: -std::f32::consts::FRAC_PI_2,
+            speed,
+        }
+    }
+
     fn overview(scene: &PhysicalScene, viewport: PhysicalSize<u32>) -> Self {
         let (xy_low, xy_high) = scene.world_bounds;
         let mut low = Vec3::new(xy_low.x as f32, xy_low.y as f32, f32::INFINITY);
@@ -76,6 +86,9 @@ impl Camera {
     }
 
     fn heading(&self) -> Vec3 {
+        if self.pitch == -std::f32::consts::FRAC_PI_2 {
+            return Vec3::NEG_Z;
+        }
         Vec3::new(
             self.pitch.cos() * self.yaw.cos(),
             self.pitch.cos() * self.yaw.sin(),
@@ -109,18 +122,39 @@ impl Camera {
         let distance = self.position.distance(self.ground_pivot(ground_z));
         let units_per_pixel =
             2.0 * distance * 31_f32.to_radians().tan() / viewport_height.max(1) as f32;
-        let right = self.heading().cross(Vec3::Z).normalize_or_zero();
-        let forward = (self.heading() * Vec3::new(1.0, 1.0, 0.0)).normalize_or_zero();
+        let (right, forward) = if self.pitch == -std::f32::consts::FRAC_PI_2 {
+            (Vec3::X, Vec3::Y)
+        } else {
+            (
+                self.heading().cross(Vec3::Z).normalize_or_zero(),
+                (self.heading() * Vec3::new(1.0, 1.0, 0.0)).normalize_or_zero(),
+            )
+        };
         self.position += (-right * delta.0 as f32 + forward * delta.1 as f32) * units_per_pixel;
     }
 
+    fn pan_top(&mut self, delta: (f64, f64), scale: f32, viewport_height: u32) {
+        let units_per_pixel =
+            2.0 * scale * 31_f32.to_radians().tan() / viewport_height.max(1) as f32;
+        self.position += Vec3::new(-delta.0 as f32, delta.1 as f32, 0.0) * units_per_pixel;
+    }
+
     fn view(&self) -> Mat4 {
-        glam::camera::rh::view::look_to_mat4(self.position, self.heading(), Vec3::Z)
+        let up = if self.pitch == -std::f32::consts::FRAC_PI_2 {
+            Vec3::Y
+        } else {
+            Vec3::Z
+        };
+        glam::camera::rh::view::look_to_mat4(self.position, self.heading(), up)
     }
 
     fn fly(&mut self, keys: Keys, seconds: f32) {
         let heading = self.heading();
-        let right = heading.cross(Vec3::Z).normalize();
+        let right = if self.pitch == -std::f32::consts::FRAC_PI_2 {
+            Vec3::X
+        } else {
+            heading.cross(Vec3::Z).normalize()
+        };
         let motion = heading * (i32::from(keys.forward) - i32::from(keys.back)) as f32
             + right * (i32::from(keys.right) - i32::from(keys.left)) as f32
             + Vec3::Z * (i32::from(keys.up) - i32::from(keys.down)) as f32;
@@ -170,6 +204,7 @@ struct Viewer {
     cursor: Option<PhysicalPosition<f64>>,
     drag: Option<Drag>,
     zoom: Option<Zoom>,
+    top_view: Option<TopView>,
     ctrl_down: bool,
     keys: Keys,
     last_frame: Instant,
@@ -180,6 +215,135 @@ struct Viewer {
 enum Drag {
     Orbit { pivot: Vec3 },
     Pan,
+}
+
+struct TopView {
+    saved: Camera,
+    ground_z: f32,
+    height_side: f32,
+    orientation: Quat,
+    scale: f32,
+    zoom_target: Option<f32>,
+    blend: f32,
+    transition: Option<ViewTransition>,
+}
+
+struct ViewTransition {
+    started: Instant,
+    from_blend: f32,
+    to_blend: f32,
+    from_scale: f32,
+    to_scale: f32,
+    from_orientation: Quat,
+    to_orientation: Quat,
+}
+
+impl TopView {
+    fn is_exiting(&self) -> bool {
+        self.transition
+            .as_ref()
+            .is_some_and(|transition| transition.to_blend == 0.0)
+    }
+
+    fn new(camera: Camera, ground_z: f32, now: Instant) -> Self {
+        let height = camera.position.z - ground_z;
+        let scale = height.abs().max(0.00005);
+        let orientation = Quat::from_mat4(&camera.view().inverse());
+        Self {
+            saved: camera,
+            ground_z,
+            height_side: if height < 0.0 { -1.0 } else { 1.0 },
+            orientation,
+            scale,
+            zoom_target: None,
+            blend: 0.0,
+            transition: Some(ViewTransition {
+                started: now,
+                from_blend: 0.0,
+                to_blend: 1.0,
+                from_scale: scale,
+                to_scale: scale,
+                from_orientation: orientation,
+                to_orientation: Quat::IDENTITY,
+            }),
+        }
+    }
+
+    fn toggle(&mut self, now: Instant) {
+        let target = if self.transition.as_ref().map_or(self.blend, |t| t.to_blend) > 0.5 {
+            0.0
+        } else {
+            1.0
+        };
+        self.set_target(target, now);
+    }
+
+    fn set_target(&mut self, target: f32, now: Instant) {
+        let pending_zoom = self.zoom_target.take();
+        let target_scale = if target == 0.0 {
+            self.scale
+        } else {
+            pending_zoom.unwrap_or(self.scale)
+        };
+        self.transition = Some(ViewTransition {
+            started: now,
+            from_blend: self.blend,
+            to_blend: target,
+            from_scale: self.scale,
+            to_scale: target_scale,
+            from_orientation: self.orientation,
+            to_orientation: Quat::IDENTITY,
+        });
+    }
+
+    fn step(&mut self, camera: &mut Camera, now: Instant, seconds: f32) -> bool {
+        if let Some(transition) = &self.transition {
+            let duration = 0.5 * (transition.to_blend - transition.from_blend).abs();
+            let progress =
+                ((now - transition.started).as_secs_f32() / duration.max(0.001)).min(1.0);
+            let eased = progress * progress * (3.0 - 2.0 * progress);
+            self.blend =
+                transition.from_blend + (transition.to_blend - transition.from_blend) * eased;
+            self.scale =
+                transition.from_scale + (transition.to_scale - transition.from_scale) * eased;
+            if transition.to_blend == 1.0 {
+                camera.position.z = self.ground_z + self.height_side * self.scale;
+            }
+            self.orientation = transition
+                .from_orientation
+                .slerp(transition.to_orientation, eased);
+            if progress >= 1.0 {
+                self.transition = None;
+                return self.blend == 0.0;
+            }
+        } else if let Some(target) = self.zoom_target {
+            let blend = 1.0 - (-14.0 * seconds).exp();
+            self.scale += (target - self.scale) * blend;
+            camera.position.z = self.ground_z + self.height_side * self.scale;
+            if (self.scale - target).abs() <= target * 0.0005 {
+                self.scale = target;
+                self.zoom_target = None;
+            }
+        }
+        false
+    }
+
+    fn orientation(&self) -> Quat {
+        self.orientation
+    }
+
+    fn view(&self, camera: &Camera) -> Mat4 {
+        if self.is_exiting() {
+            camera.view()
+        } else {
+            Mat4::from_rotation_translation(self.orientation(), camera.position).inverse()
+        }
+    }
+
+    fn scroll(&mut self, lines: f32) {
+        let target = self.zoom_target.unwrap_or(self.scale);
+        self.zoom_target = Some((target * 1.16_f32.powf(-lines)).clamp(0.00005, 1.0e9));
+    }
 }
 
 struct Zoom {
@@ -212,6 +376,10 @@ impl Zoom {
 }
 
 impl Viewer {
+    fn three_d_controls(&self) -> bool {
+        self.top_view.as_ref().is_none_or(TopView::is_exiting)
+    }
+
     fn capture(&mut self, enabled: bool) {
         if enabled {
             // X11 supports confinement with raw mouse motion. Wayland also
@@ -282,6 +450,7 @@ impl ApplicationHandler for App {
                 cursor: None,
                 drag: None,
                 zoom: None,
+                top_view: None,
                 ctrl_down: false,
                 keys: Keys::default(),
                 last_frame: Instant::now(),
@@ -326,9 +495,39 @@ impl ApplicationHandler for App {
                 ..
             } => {
                 let pressed = event.state == ElementState::Pressed;
-                if event.physical_key == PhysicalKey::Code(KeyCode::Tab) && pressed && !event.repeat
+                if event.physical_key == PhysicalKey::Code(KeyCode::KeyT)
+                    && pressed
+                    && !event.repeat
                 {
-                    viewer.capture(!viewer.captured);
+                    viewer.drag = None;
+                    viewer.zoom = None;
+                    if let Some(top) = &mut viewer.top_view {
+                        if top.is_exiting() {
+                            top.orientation = Quat::from_mat4(&viewer.camera.view().inverse());
+                        }
+                        top.toggle(Instant::now());
+                        if top.is_exiting() {
+                            viewer.camera =
+                                Camera::top_down(viewer.camera.position, top.saved.speed);
+                        } else if viewer.captured {
+                            viewer.capture(false);
+                        }
+                    } else {
+                        let camera = viewer.camera;
+                        let captured = viewer.captured;
+                        if captured {
+                            viewer.capture(false);
+                        }
+                        viewer.top_view =
+                            Some(TopView::new(camera, viewer.ground_z, Instant::now()));
+                    }
+                } else if event.physical_key == PhysicalKey::Code(KeyCode::Tab)
+                    && pressed
+                    && !event.repeat
+                {
+                    if viewer.three_d_controls() {
+                        viewer.capture(!viewer.captured);
+                    }
                 } else {
                     if matches!(
                         event.physical_key,
@@ -346,11 +545,18 @@ impl ApplicationHandler for App {
                     let delta = (position.x - previous.x, position.y - previous.y);
                     match drag {
                         Drag::Orbit { pivot } => viewer.camera.orbit(pivot, delta),
-                        Drag::Pan => viewer.camera.pan(
-                            delta,
-                            viewer.ground_z,
-                            viewer.window.inner_size().height,
-                        ),
+                        Drag::Pan => {
+                            let height = viewer.window.inner_size().height;
+                            if viewer.three_d_controls() {
+                                viewer.camera.pan(delta, viewer.ground_z, height);
+                            } else if let Some(top) = &viewer.top_view
+                                && top.transition.is_none()
+                            {
+                                viewer.camera.pan_top(delta, top.scale, height);
+                            } else {
+                                // Keep the 2D view still until its entry animation finishes.
+                            }
+                        }
                     }
                 }
                 viewer.cursor = Some(position);
@@ -364,7 +570,7 @@ impl ApplicationHandler for App {
                     viewer.drag = None;
                 } else if !viewer.renderer.ui_wants_mouse() {
                     viewer.zoom = None;
-                    viewer.drag = Some(if viewer.ctrl_down {
+                    viewer.drag = Some(if !viewer.three_d_controls() || viewer.ctrl_down {
                         Drag::Pan
                     } else {
                         Drag::Orbit {
@@ -382,30 +588,61 @@ impl ApplicationHandler for App {
                     viewer.camera.speed =
                         (viewer.camera.speed * 1.3_f32.powf(lines)).clamp(0.00005, 240.0);
                 } else if !viewer.renderer.ui_wants_mouse() {
-                    let zoom = viewer
-                        .zoom
-                        .get_or_insert_with(|| Zoom::new(&viewer.camera, viewer.ground_z));
-                    zoom.scroll(lines);
+                    if viewer.three_d_controls() {
+                        let zoom = viewer
+                            .zoom
+                            .get_or_insert_with(|| Zoom::new(&viewer.camera, viewer.ground_z));
+                        zoom.scroll(lines);
+                    } else if let Some(top) = &mut viewer.top_view {
+                        top.scroll(lines);
+                    }
                 }
             }
             WindowEvent::RedrawRequested if !viewer.occluded => {
                 let now = Instant::now();
-                if viewer.captured {
-                    viewer.camera.fly(
-                        viewer.keys,
-                        (now - viewer.last_frame).as_secs_f32().min(0.05),
-                    );
-                } else if let Some(zoom) = &viewer.zoom
-                    && zoom.step(&mut viewer.camera, (now - viewer.last_frame).as_secs_f32())
+                let seconds = (now - viewer.last_frame).as_secs_f32();
+                if let Some(top) = &mut viewer.top_view
+                    && top.step(&mut viewer.camera, now, seconds)
                 {
-                    viewer.zoom = None;
+                    viewer.top_view = None;
+                }
+                if viewer.three_d_controls() {
+                    if viewer.captured {
+                        viewer.camera.fly(viewer.keys, seconds.min(0.05));
+                    } else if let Some(zoom) = &viewer.zoom
+                        && zoom.step(&mut viewer.camera, seconds)
+                    {
+                        viewer.zoom = None;
+                    }
+                    if let Some(top) = &mut viewer.top_view {
+                        top.scale = (viewer.camera.position.z - viewer.ground_z)
+                            .abs()
+                            .max(0.00005);
+                    }
                 }
                 viewer.last_frame = now;
-                if let Err(error) = viewer.renderer.draw(
-                    viewer.camera.view(),
-                    viewer.camera.position,
-                    viewer.captured,
-                ) {
+                let (view, mode) = if let Some(top) = &viewer.top_view {
+                    (
+                        top.view(&viewer.camera),
+                        ProjectionMode {
+                            blend: top.blend,
+                            scale: top.scale,
+                        },
+                    )
+                } else {
+                    (
+                        viewer.camera.view(),
+                        ProjectionMode {
+                            blend: 0.0,
+                            scale: 1.0,
+                        },
+                    )
+                };
+                if let Err(error) =
+                    viewer
+                        .renderer
+                        .draw(view, viewer.camera.position, viewer.captured, mode)
+                {
                     self.error = Some(error);
                     event_loop.exit();
                 }
@@ -543,6 +780,7 @@ fn main() -> std::process::ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     fn fixture_scene() -> PhysicalScene {
         let library = Library::open(std::path::Path::new("tests/fixtures/layout.gds")).unwrap();
@@ -598,6 +836,88 @@ mod tests {
         assert!(finished);
         assert!((camera.position.distance(pivot) - distance / 1.16).abs() < 0.0001);
         assert_eq!(camera.heading(), heading);
+    }
+
+    #[test]
+    fn top_view_keeps_panned_position_and_zoom_in_perspective() {
+        let scene = fixture_scene();
+        let mut camera = Camera::overview(&scene, PhysicalSize::new(1280, 800));
+        let saved = camera;
+        let now = Instant::now();
+        let mut top = TopView::new(camera, scene.grid_z as f32, now);
+        assert!(!top.step(&mut camera, now + Duration::from_millis(500), 0.5));
+        assert_eq!(top.blend, 1.0);
+        assert!((top.orientation().dot(Quat::IDENTITY) - 1.0).abs() < 0.00001);
+
+        camera.pan_top((60.0, -30.0), top.scale, 800);
+        assert_eq!(camera.position.z, saved.position.z);
+        let height = camera.position.z;
+        let initial_scale = top.scale;
+        top.scroll(1.0);
+        top.step(&mut camera, now + Duration::from_secs(1), 0.5);
+        assert!(top.scale < initial_scale);
+        assert!(camera.position.z < height);
+
+        let exit = now + Duration::from_secs(2);
+        let panned_position = camera.position;
+        let expected_z = camera.position.z;
+        top.toggle(exit);
+        assert!(top.step(&mut camera, exit + Duration::from_millis(500), 0.5));
+        camera = Camera::top_down(camera.position, top.saved.speed);
+        assert_eq!(camera.position.x, panned_position.x);
+        assert_eq!(camera.position.y, panned_position.y);
+        assert!((camera.position.z - expected_z).abs() < 0.0001);
+        assert!(camera.position.z <= panned_position.z);
+        assert_ne!(camera.position, saved.position);
+        assert_eq!(camera.yaw, std::f32::consts::FRAC_PI_2);
+        assert_eq!(camera.pitch, -std::f32::consts::FRAC_PI_2);
+        assert_eq!(camera.heading(), Vec3::NEG_Z);
+        assert!(
+            (top.orientation()
+                .dot(Quat::from_mat4(&camera.view().inverse()))
+                .abs()
+                - 1.0)
+                .abs()
+                < 0.00001
+        );
+    }
+
+    #[test]
+    fn top_view_without_zoom_keeps_camera_height_on_exit() {
+        let scene = fixture_scene();
+        let mut camera = Camera::overview(&scene, PhysicalSize::new(1280, 800));
+        let original_height = camera.position.z;
+        let now = Instant::now();
+        let mut top = TopView::new(camera, scene.grid_z as f32, now);
+        top.step(&mut camera, now + Duration::from_millis(500), 0.5);
+        top.toggle(now + Duration::from_secs(1));
+        top.step(&mut camera, now + Duration::from_millis(1500), 0.5);
+        assert_eq!(camera.position.z, original_height);
+    }
+
+    #[test]
+    fn exiting_2d_accepts_orbit_before_projection_finishes() {
+        let scene = fixture_scene();
+        let mut camera = Camera::overview(&scene, PhysicalSize::new(1280, 800));
+        let now = Instant::now();
+        let mut top = TopView::new(camera, scene.grid_z as f32, now);
+        top.step(&mut camera, now + Duration::from_millis(500), 0.5);
+        let exit = now + Duration::from_secs(1);
+        top.toggle(exit);
+        camera = Camera::top_down(camera.position, top.saved.speed);
+
+        let pivot = camera.ground_pivot(scene.grid_z as f32);
+        camera.orbit(pivot, (80.0, -40.0));
+        let interacted_position = camera.position;
+        let interacted_heading = camera.heading();
+        assert_eq!(top.view(&camera), camera.view());
+
+        assert!(!top.step(&mut camera, exit + Duration::from_millis(250), 0.25));
+        assert_eq!(camera.position, interacted_position);
+        assert_eq!(camera.heading(), interacted_heading);
+        assert!(top.step(&mut camera, exit + Duration::from_millis(500), 0.25));
+        assert_eq!(camera.position, interacted_position);
+        assert_eq!(camera.heading(), interacted_heading);
     }
 
     #[test]

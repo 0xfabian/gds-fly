@@ -72,82 +72,82 @@ gds = [235, 4]
 
 [[materials]]
 id = "nwell"
-color = [0.271, 0.522, 0.533]
+color = [0.239, 0.882, 0.675]
 opacity = 1.0
 
 [[materials]]
 id = "diff"
-color = [0.722, 0.733, 0.149]
+color = [0.992, 0.698, 0.369]
 opacity = 1.0
 
 [[materials]]
 id = "tap"
-color = [0.980, 0.741, 0.184]
+color = [0.639, 0.557, 0.949]
 opacity = 1.0
 
 [[materials]]
 id = "poly"
-color = [0.984, 0.286, 0.204]
+color = [0.820, 0.878, 0.447]
 opacity = 1.0
 
 [[materials]]
 id = "licon"
-color = [0.659, 0.600, 0.518]
+color = [0.427, 0.588, 0.980]
 opacity = 1.0
 
 [[materials]]
 id = "li1"
-color = [0.835, 0.706, 0.514]
+color = [0.247, 0.655, 0.827]
 opacity = 1.0
 
 [[materials]]
 id = "mcon"
-color = [0.741, 0.682, 0.576]
+color = [0.243, 0.875, 0.678]
 opacity = 1.0
 
 [[materials]]
 id = "metal1"
-color = [0.514, 0.647, 0.596]
+color = [0.643, 0.553, 0.957]
 opacity = 1.0
 
 [[materials]]
 id = "via1"
-color = [0.678, 0.725, 0.675]
+color = [0.976, 0.463, 0.545]
 opacity = 1.0
 
 [[materials]]
 id = "metal2"
-color = [0.827, 0.525, 0.608]
+color = [0.408, 0.592, 0.980]
 opacity = 1.0
 
 [[materials]]
 id = "via2"
-color = [0.722, 0.682, 0.773]
+color = [0.945, 0.596, 0.784]
 opacity = 1.0
 
 [[materials]]
 id = "metal3"
-color = [0.471, 0.553, 0.733]
+color = [0.247, 0.878, 0.675]
 opacity = 1.0
 
 [[materials]]
 id = "via3"
-color = [0.647, 0.741, 0.725]
+color = [0.988, 0.690, 0.373]
 opacity = 1.0
 
 [[materials]]
 id = "metal4"
-color = [0.557, 0.753, 0.486]
+color = [0.973, 0.459, 0.541]
 opacity = 1.0
 
 [[materials]]
 id = "via4"
-color = [0.725, 0.761, 0.612]
+color = [0.824, 0.886, 0.455]
 opacity = 1.0
 
 [[materials]]
 id = "metal5"
-color = [0.843, 0.600, 0.129]
+color = [0.953, 0.596, 0.788]
 opacity = 1.0
 
 [[materials]]

@@ -1,6 +1,6 @@
 # GDS Fly
 
-A first-person 3D GDSII viewer written in Rust, with Vulkan rendering and a Dear ImGui interface.
+A 2D and 3D GDSII viewer written in Rust, with Vulkan rendering and a Dear ImGui interface.
 
 ## Run
 
@@ -20,14 +20,18 @@ cargo run --release -- /path/to/chip.gds --tech /path/to/chip-tech.toml
 
 | Input | Action |
 | --- | --- |
-| Tab | Lock or release the cursor |
+| Tab | Switch between FPS and orbit in 3D |
+| T | Animate between 3D and grid-aligned 2D |
 | Mouse | Look around while locked |
 | Left drag | Orbit around the grid in unlocked mode |
 | Left Ctrl + drag | Pan across the grid in unlocked mode |
+| Left drag in 2D | Pan without rotating |
 | W, A, S, D | Move horizontally |
 | Space / Left Ctrl | Move up / down |
 | Shift | Boost speed |
 | Scroll wheel | Change speed while locked; zoom while unlocked |
+
+In 2D, the wheel zooms the orthographic view and adjusts camera height to match. Leaving 2D keeps that position and smoothly changes only the projection to perspective. The cursor is always unlocked on return to 3D.
 
 ## Technology files
 

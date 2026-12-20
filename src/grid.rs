@@ -3,6 +3,8 @@ use gds_fly::scene::WORLD_SPAN;
 use glam::{Mat4, Vec3, Vec4};
 use wgpu::{Device, RenderPass, TextureFormat};
 
+use crate::render::ProjectionMode;
+
 const FOG_DISTANCE: f32 = WORLD_SPAN as f32 * 1.55;
 pub(crate) const FINEST_HEIGHT: f64 = 1.5;
 pub(crate) const COARSEST_HEIGHT: f64 = 68.0;
@@ -106,6 +108,7 @@ impl Grid {
         projection: Mat4,
         mut view: Mat4,
         viewport: [u32; 2],
+        mode: ProjectionMode,
     ) {
         let height = f64::from(eye.z) - self.floor_z;
         // A camera on the grid plane has no useful view of the grid.
@@ -134,7 +137,7 @@ impl Grid {
                 projection.x_axis.x.recip(),
                 focal.recip(),
             ],
-            floor: [-height as f32, FOG_DISTANCE, 0.0, 0.0],
+            floor: [-height as f32, FOG_DISTANCE, mode.blend, mode.scale],
             cell,
         };
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));

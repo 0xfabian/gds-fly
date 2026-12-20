@@ -27,11 +27,14 @@ fn stroke(point: vec2<f32>, cell: vec4<f32>, pixel: vec2<f32>, offset: f32) -> f
 @fragment
 fn fs_main(@builtin(position) pixel_position: vec4<f32>) -> @location(0) vec4<f32> {
     let ndc = pixel_position.xy * grid.viewport.xy - vec2<f32>(1.0);
+    let screen = vec2<f32>(ndc.x * grid.viewport.z, -ndc.y * grid.viewport.w);
+    let origin = (grid.camera_to_world *
+        vec4<f32>(screen * grid.floor.z * grid.floor.w, 0.0, 0.0)).xyz;
     let direction = (grid.camera_to_world *
-        vec4<f32>(ndc.x * grid.viewport.z, -ndc.y * grid.viewport.w, -1.0, 0.0)).xyz;
+        vec4<f32>(screen * (1.0 - grid.floor.z), -1.0, 0.0)).xyz;
     let sign_z = select(-1.0, 1.0, direction.z >= 0.0);
-    let depth = grid.floor.x / (sign_z * max(abs(direction.z), 1e-8));
-    let point = direction.xy * depth;
+    let depth = (grid.floor.x - origin.z) / (sign_z * max(abs(direction.z), 1e-8));
+    let point = origin.xy + direction.xy * depth;
 
     // Derivatives measure the floor coordinates covered by one screen pixel.
     let dx = dpdx(point);
