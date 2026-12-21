@@ -27,6 +27,8 @@ pub struct Technology {
     pub name: String,
     #[serde(default)]
     pub masks: Vec<Mask>,
+    #[serde(default)]
+    pub connections: Vec<[String; 2]>,
     pub materials: Vec<Material>,
     pub structures: Vec<Structure>,
 }
@@ -151,6 +153,7 @@ impl Technology {
         let mut tech = Self {
             name: "Illustrative generated geometry".into(),
             masks: vec![],
+            connections: vec![],
             materials: vec![],
             structures: vec![],
         };
@@ -219,6 +222,9 @@ impl Technology {
                 "Invalid material {}",
                 material.id
             );
+        }
+        for [a, b] in &self.connections {
+            ensure!(ids.contains_key(a) && ids.contains_key(b), "Unknown connection: {a} / {b}");
         }
         let mut dependencies = vec![vec![]; self.structures.len()];
         for (i, structure) in self.structures.iter().enumerate() {

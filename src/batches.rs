@@ -25,6 +25,10 @@ pub struct Batches {
 
 impl Batches {
     pub fn from_draws(draws: &[Draw], structures: &StructureSet) -> Self {
+        Self::from_draws_focused(draws, structures, false)
+    }
+
+    pub fn from_draws_focused(draws: &[Draw], structures: &StructureSet, focused: bool) -> Self {
         let mut opaque: Vec<Batch> = Vec::new();
         let mut translucent = vec![Vec::new(); structures.styles.len()];
         for draw in draws {
@@ -42,7 +46,7 @@ impl Batches {
                     instances: draw.instances.clone(),
                     reflected: draw.reflected,
                 };
-                if style.opacity < 1.0 {
+                if focused || style.opacity < 1.0 {
                     translucent[part.layer].push(batch);
                 } else if opaque.len() > from
                     && opaque.last().unwrap().indices.end == batch.indices.start

@@ -7,6 +7,7 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use gds_fly::{
     geometry::PhysicalScene,
+    net::{HighlightMesh, NetScene},
     scene::{Draw, Instance, Vertex},
 };
 use glam::{Mat4, Vec2, Vec3, Vec4};
@@ -16,7 +17,7 @@ use winit::{dpi::PhysicalSize, window::Window};
 use crate::{
     batches::Batches,
     grid::Grid,
-    structures::{GpuStructure, StructureSet},
+    structures::StructureSet,
     ui::{Interface, InterfaceFrame},
 };
 
@@ -32,6 +33,27 @@ pub struct Renderer {
     fps: FrameRate,
     ui: Interface,
     scene_bottom: f32,
+    focus: FocusState,
+    pick_result: Option<std::sync::mpsc::Receiver<Option<HighlightMesh>>>,
+    pick_matrix: Option<Mat4>,
+}
+
+struct FocusState {
+    value: f32,
+    start: f32,
+    target: f32,
+    last: Instant,
+}
+
+impl Default for FocusState {
+    fn default() -> Self {
+        Self {
+            value: 0.0,
+            start: 0.0,
+            target: 0.0,
+            last: Instant::now(),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -111,6 +133,9 @@ impl Renderer {
             fps: FrameRate::default(),
             ui,
             scene_bottom,
+            focus: FocusState::default(),
+            pick_result: None,
+            pick_matrix: None,
         };
         renderer.resize(size);
         Ok(renderer)
@@ -175,6 +200,9 @@ impl Renderer {
         gpu.structures.dirty = true;
         self.gpu = gpu;
         self.scene_bottom = scene_bottom;
+        self.focus = FocusState::default();
+        self.pick_result = None;
+        self.pick_matrix = None;
         self.ui.set_placements(placements);
         self.ui.set_error(None);
         Ok(())
@@ -188,6 +216,46 @@ impl Renderer {
         self.ui.wants_mouse()
     }
 
+    pub fn pick(&mut self, x: f64, y: f64) {
+        let Some(matrix) = self.pick_matrix else { return; };
+        let size = self.window.inner_size();
+        if size.width == 0 || size.height == 0 { return; }
+        let x = (2.0*x/size.width as f64-1.0) as f32;
+        let y = (1.0-2.0*y/size.height as f64) as f32;
+        let inverse = matrix.inverse();
+        let unproject = |z| { let p = inverse * Vec4::new(x,y,z,1.0); p.truncate()/p.w };
+        let near = unproject(1.0);
+        let direction = (unproject(0.0001)-near).normalize_or_zero();
+        if !near.is_finite() || !direction.is_finite() || direction.length_squared()==0.0 { return; }
+        let bottoms = self.gpu.structures.display_bottoms();
+        let styles: Vec<_> = self.gpu.structures.styles.iter().enumerate().map(|(i,s)| (bottoms[i],s.top-s.bottom,s.visible && s.opacity>0.0)).collect();
+        let net = self.gpu.net.clone();
+        let (tx,rx) = std::sync::mpsc::channel();
+        self.pick_result = Some(rx);
+        std::thread::spawn(move || { let _ = tx.send(net.select(near, near+direction*100000.0, &styles)); });
+    }
+
+    pub fn set_focus(&mut self, mesh: Option<HighlightMesh>) -> Result<()> {
+        self.pick_result = None;
+        self.advance_focus(Instant::now());
+        self.focus.start = self.focus.value;
+        self.focus.target = if mesh.is_some() { 1.0 } else { 0.0 };
+        self.gpu.set_highlight(mesh);
+        self.focus.last = Instant::now();
+        Ok(())
+    }
+
+    fn advance_focus(&mut self, now: Instant) {
+        let t = ((now - self.focus.last).as_secs_f32() / 0.1).clamp(0.0, 1.0);
+        let t = t * t * (3.0 - 2.0 * t);
+        self.focus.value = self.focus.start + (self.focus.target - self.focus.start) * t;
+        self.gpu.set_focus_fade(self.focus.value);
+        self.gpu.advance_highlights(t);
+        if t == 1.0 && self.focus.target == 0.0 {
+            self.gpu.highlights.clear();
+        }
+    }
+
     pub fn draw(
         &mut self,
         view: Mat4,
@@ -195,6 +263,10 @@ impl Renderer {
         captured: bool,
         mode: ProjectionMode,
     ) -> Result<()> {
+        if let Some(result) = self.pick_result.as_ref().and_then(|r| r.try_recv().ok()) {
+            self.set_focus(result)?;
+        }
+        self.advance_focus(Instant::now());
         let Some(attachments) = self.attachments.as_ref() else {
             return Ok(());
         };
@@ -230,6 +302,7 @@ impl Renderer {
         let aspect = self.config.width as f32 / self.config.height as f32;
         let far = (eye.z - self.scene_bottom).max(0.0) + mode.scale * 4.0 + 10.0;
         let projection = mode.matrix(aspect, far);
+        self.pick_matrix = Some(projection * view);
         self.gpu.update_structures();
         self.gpu.grid.update(
             &self.gpu.queue,
@@ -373,8 +446,14 @@ struct Gpu {
     translucent_pipeline: wgpu::RenderPipeline,
     reflected_pipeline: wgpu::RenderPipeline,
     reflected_translucent_pipeline: wgpu::RenderPipeline,
+    highlight_pipeline: wgpu::RenderPipeline,
     camera: wgpu::Buffer,
     bindings: wgpu::BindGroup,
+    highlight_layout: wgpu::BindGroupLayout,
+    reflected_highlight_pipeline: wgpu::RenderPipeline,
+    highlights: Vec<NetHighlight>,
+    net: Arc<NetScene>,
+    focus_fade: f32,
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
     instances: wgpu::Buffer,
@@ -391,6 +470,15 @@ struct Gpu {
     structures: StructureSet,
     structure_buffer: wgpu::Buffer,
     illustrative: bool,
+}
+
+struct NetHighlight {
+    mesh: HighlightMesh,
+    styles: wgpu::Buffer,
+    bindings: wgpu::BindGroup,
+    start: f32,
+    weight: f32,
+    target: f32,
 }
 
 struct Frustum {
@@ -446,6 +534,7 @@ impl Gpu {
         samples: u32,
         mut scene: PhysicalScene,
     ) -> Result<Self> {
+        let net = Arc::new(NetScene::new(&scene));
         let mut structures = StructureSet::from_scene(&mut scene);
         for bytes in [
             size_of_val(scene.vertices.as_slice()),
@@ -488,7 +577,7 @@ impl Gpu {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let pipeline = |transparent: bool, reflected: bool| {
+        let pipeline = |transparent: bool, reflected: bool, highlight: bool| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("Chip geometry"),
             layout: Some(&pipeline_layout),
@@ -513,7 +602,7 @@ impl Gpu {
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: DEPTH_FORMAT,
                 depth_write_enabled: Some(!transparent),
-                depth_compare: Some(wgpu::CompareFunction::Greater),
+                depth_compare: Some(if highlight { wgpu::CompareFunction::GreaterEqual } else { wgpu::CompareFunction::Greater }),
                 stencil: Default::default(),
                 bias: Default::default(),
             }),
@@ -524,7 +613,7 @@ impl Gpu {
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: target,
-                    blend: transparent.then_some(wgpu::BlendState::ALPHA_BLENDING),
+                    blend: (transparent || highlight).then_some(wgpu::BlendState::ALPHA_BLENDING),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
             }),
@@ -532,10 +621,12 @@ impl Gpu {
             cache: None,
         })
         };
-        let translucent_pipeline = pipeline(true, false);
-        let reflected_translucent_pipeline = pipeline(true, true);
-        let reflected_pipeline = pipeline(false, true);
-        let pipeline = pipeline(false, false);
+        let translucent_pipeline = pipeline(true, false, false);
+        let reflected_translucent_pipeline = pipeline(true, true, false);
+        let reflected_pipeline = pipeline(false, true, false);
+        let highlight_pipeline = pipeline(false, false, true);
+        let reflected_highlight_pipeline = pipeline(false, true, true);
+        let pipeline = pipeline(false, false, false);
         let camera = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Camera matrix"),
             size: 64,
@@ -620,8 +711,14 @@ impl Gpu {
             translucent_pipeline,
             reflected_pipeline,
             reflected_translucent_pipeline,
+            highlight_pipeline,
             camera,
             bindings,
+            highlight_layout: layout,
+            reflected_highlight_pipeline,
+            net,
+            highlights: Vec::new(),
+            focus_fade: 0.0,
             vertices,
             indices,
             instances,
@@ -646,12 +743,73 @@ impl Gpu {
 
     fn update_structures(&mut self) {
         if self.structures.dirty {
-            let entries: Vec<GpuStructure> = self.structures.upload_data();
+            self.upload_highlights();
+            let faded = self.structures.upload_data_faded(self.focus_fade);
             self.queue
-                .write_buffer(&self.structure_buffer, 0, bytemuck::cast_slice(&entries));
-            self.batches = Batches::from_draws(&self.draws, &self.structures);
+                .write_buffer(&self.structure_buffer, 0, bytemuck::cast_slice(&faded));
+            let draws = if self.use_culled { &self.culled_draws } else { &self.draws };
+            self.batches = Batches::from_draws_focused(draws, &self.structures, self.focus_fade > 0.0);
             self.last_cull_matrix = None;
             self.structures.dirty = false;
+        }
+    }
+
+    fn set_focus_fade(&mut self, fade: f32) {
+        if self.focus_fade == fade {
+            return;
+        }
+        let changed_pass = (self.focus_fade > 0.0) != (fade > 0.0);
+        self.focus_fade = fade;
+        if changed_pass {
+            let draws = if self.use_culled { &self.culled_draws } else { &self.draws };
+            self.batches = Batches::from_draws_focused(draws, &self.structures, fade > 0.0);
+        }
+        let entries = self.structures.upload_data_faded(fade);
+        self.queue
+            .write_buffer(&self.structure_buffer, 0, bytemuck::cast_slice(&entries));
+    }
+
+    fn set_highlight(&mut self, mesh: Option<HighlightMesh>) {
+        for highlight in &mut self.highlights {
+            highlight.start = highlight.weight;
+            highlight.target = if mesh.is_none() { highlight.weight } else { 0.0 };
+        }
+        if let Some(mesh) = mesh {
+            if let Some(existing) = self.highlights.iter_mut().find(|h| h.mesh == mesh) {
+                existing.target = 1.0;
+                return;
+            }
+            let entries = self.structures.upload_data_faded(self.focus_fade);
+            let styles = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("Net transition styles"),
+                contents: bytemuck::cast_slice(&entries),
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            });
+            let bindings = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Net transition bindings"),
+                layout: &self.highlight_layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: self.camera.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: styles.as_entire_binding() },
+                ],
+            });
+            self.highlights.push(NetHighlight { mesh, styles, bindings, start: if self.focus_fade == 0.0 { 1.0 } else { 0.0 }, weight: if self.focus_fade == 0.0 { 1.0 } else { 0.0 }, target: 1.0 });
+        }
+    }
+
+    fn advance_highlights(&mut self, t: f32) {
+        for highlight in &mut self.highlights {
+            highlight.weight = highlight.start + (highlight.target - highlight.start) * t;
+        }
+        self.highlights.retain(|h| h.weight > 0.0 || h.target > 0.0);
+        self.upload_highlights();
+    }
+
+    fn upload_highlights(&self) {
+        for highlight in &self.highlights {
+            let fade = self.focus_fade * (1.0 - highlight.weight);
+            let entries = self.structures.upload_data_faded(fade);
+            self.queue.write_buffer(&highlight.styles, 0, bytemuck::cast_slice(&entries));
         }
     }
 
@@ -728,13 +886,13 @@ impl Gpu {
                 bytemuck::cast_slice(&self.visible_instances),
             );
         }
-        self.batches = Batches::from_draws(&self.culled_draws, &self.structures);
+        self.batches = Batches::from_draws_focused(&self.culled_draws, &self.structures, self.focus_fade > 0.0);
         self.use_culled = true;
     }
 
     fn restore_full_instances(&mut self) {
         if self.use_culled {
-            self.batches = Batches::from_draws(&self.draws, &self.structures);
+            self.batches = Batches::from_draws_focused(&self.draws, &self.structures, self.focus_fade > 0.0);
             self.use_culled = false;
         }
     }
@@ -828,6 +986,18 @@ impl Gpu {
             }
             pass.draw_indexed(batch.indices.clone(), 0, batch.instances.clone());
         }
+        for highlight in &self.highlights {
+            if self.focus_fade <= 0.0 || highlight.weight <= 0.0 { continue; }
+            pass.set_bind_group(0, &highlight.bindings, &[]);
+            pass.set_vertex_buffer(1, self.instances.slice(..));
+            for part in &highlight.mesh.parts {
+                let style = &self.structures.styles[part.layer];
+                if !style.visible || style.opacity <= 0.0 { continue; }
+                pass.set_pipeline(if part.reflected { &self.reflected_highlight_pipeline } else { &self.highlight_pipeline });
+                pass.draw_indexed(part.indices.clone(), 0, part.instance..part.instance+1);
+            }
+            pass.set_vertex_buffer(1, if self.use_culled { self.culled_instances.slice(..) } else { self.instances.slice(..) });
+        }
         self.grid.draw(&mut pass);
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.bindings, &[]);
@@ -859,6 +1029,7 @@ impl Gpu {
                 }
             }
         }
+
     }
 }
 
@@ -987,6 +1158,7 @@ mod tests {
                 instances: 0..1,
                 reflected: false,
             }],
+            shapes: vec![],
             layers: vec![gds_fly::gds::Layer {
                 number: 10,
                 datatype: 0,
@@ -1178,6 +1350,7 @@ height = { kind = "fixed", bottom_um = -1.0, top_um = 1.0 }
                 instances: 0..1,
                 reflected: false,
             }],
+            shapes: vec![],
             layers: vec![gds_fly::gds::Layer {
                 number: 10,
                 datatype: 0,

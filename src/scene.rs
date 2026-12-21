@@ -500,14 +500,7 @@ impl Scene {
                     }
                 }
                 let end = u32::try_from(indices.len())?;
-                if let Some(draw) = layer_draws.last_mut().filter(|draw| draw.layer == layer) {
-                    draw.indices.end = end;
-                } else {
-                    layer_draws.push(LayerDraw {
-                        layer,
-                        indices: start..end,
-                    });
-                }
+                layer_draws.push(LayerDraw { layer, indices: start..end });
             }
             if vertices.is_empty() {
                 continue;

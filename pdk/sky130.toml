@@ -1,5 +1,20 @@
 name = "SKY130"
 
+# Conductive structures and permitted inter-layer contacts.
+connections = [
+    ["licon", "li1"],
+    ["li1", "mcon"],
+    ["mcon", "metal1"],
+    ["metal1", "via1"],
+    ["via1", "metal2"],
+    ["metal2", "via2"],
+    ["via2", "metal3"],
+    ["metal3", "via3"],
+    ["via3", "metal4"],
+    ["metal4", "via4"],
+    ["via4", "metal5"],
+]
+
 # GDS layer/datatype names are independent of physical structures.
 
 [[masks]]

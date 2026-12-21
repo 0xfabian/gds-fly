@@ -38,6 +38,7 @@ pub struct PhysicalScene {
     pub top_name: String,
     pub illustrative: bool,
     pub grid_z: f64,
+    pub connections: Vec<[usize; 2]>,
 }
 
 struct Volume {
@@ -115,6 +116,7 @@ impl PhysicalScene {
             top_name: raw.top.clone(),
             illustrative,
             grid_z: 0.0,
+            connections: definition.connections.iter().map(|[a,b]| [names[a.as_str()], names[b.as_str()]]).collect(),
         };
         let mut built: Vec<Option<Built>> =
             (0..definition.structures.len()).map(|_| None).collect();

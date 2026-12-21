@@ -51,24 +51,27 @@ impl StructureSet {
     }
 
     pub fn upload_data(&self) -> Vec<GpuStructure> {
+        self.upload_data_faded(0.0)
+    }
+
+    pub fn upload_data_faded(&self, fade: f32) -> Vec<GpuStructure> {
         let bottoms = self.display_bottoms();
         self.styles
             .iter()
             .enumerate()
-            .map(|(index, style)| GpuStructure {
-                color: [
-                    style.color[0],
-                    style.color[1],
-                    style.color[2],
-                    style.opacity,
-                ],
+            .map(|(index, style)| {
+                let rgb = style.color.map(|c| c.powf(2.2));
+                let gray = rgb[0]*0.2126 + rgb[1]*0.7152 + rgb[2]*0.0722;
+                let color = if fade == 0.0 { style.color } else { rgb.map(|c| (c + (gray-c)*fade).max(0.0).powf(1.0/2.2)) };
+                GpuStructure {
+                color: [color[0], color[1], color[2], style.opacity * (1.0 - 0.7 * fade)],
                 elevation: [
                     bottoms[index],
                     style.top - style.bottom,
                     if style.visible { 1.0 } else { 0.0 },
                     0.0,
                 ],
-            })
+            }})
             .collect()
     }
 }

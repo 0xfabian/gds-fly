@@ -203,6 +203,8 @@ struct Viewer {
     ground_z: f32,
     cursor: Option<PhysicalPosition<f64>>,
     drag: Option<Drag>,
+    click_start: Option<PhysicalPosition<f64>>,
+    click_moved: bool,
     zoom: Option<Zoom>,
     top_view: Option<TopView>,
     ctrl_down: bool,
@@ -408,6 +410,7 @@ impl Viewer {
         self.window.set_cursor_visible(!enabled);
         self.captured = enabled;
         self.drag = None;
+        self.click_start = None;
         self.zoom = None;
         self.cursor = None;
         self.ctrl_down = false;
@@ -449,6 +452,8 @@ impl ApplicationHandler for App {
                 ground_z,
                 cursor: None,
                 drag: None,
+                click_start: None,
+                click_moved: false,
                 zoom: None,
                 top_view: None,
                 ctrl_down: false,
@@ -489,13 +494,18 @@ impl ApplicationHandler for App {
             WindowEvent::Resized(size) => {
                 viewer.renderer.resize(size);
             }
+            WindowEvent::ModifiersChanged(modifiers) => {
+                viewer.ctrl_down = modifiers.state().control_key();
+            }
             WindowEvent::KeyboardInput {
                 event,
                 is_synthetic: false,
                 ..
             } => {
                 let pressed = event.state == ElementState::Pressed;
-                if event.physical_key == PhysicalKey::Code(KeyCode::KeyT)
+                if event.physical_key == PhysicalKey::Code(KeyCode::Escape) && pressed {
+                    let _ = viewer.renderer.set_focus(None);
+                } else if event.physical_key == PhysicalKey::Code(KeyCode::KeyT)
                     && pressed
                     && !event.repeat
                 {
@@ -529,18 +539,17 @@ impl ApplicationHandler for App {
                         viewer.capture(!viewer.captured);
                     }
                 } else {
-                    if matches!(
-                        event.physical_key,
-                        PhysicalKey::Code(KeyCode::ControlLeft | KeyCode::ControlRight)
-                    ) {
-                        viewer.ctrl_down = pressed;
-                    }
                     if viewer.captured {
                         viewer.keys.set(event.physical_key, pressed);
                     }
                 }
             }
             WindowEvent::CursorMoved { position, .. } if !viewer.captured => {
+                if let Some(start) = viewer.click_start {
+                    if position.x != start.x || position.y != start.y {
+                        viewer.click_moved = true;
+                    }
+                }
                 if let (Some(previous), Some(drag)) = (viewer.cursor, viewer.drag) {
                     let delta = (position.x - previous.x, position.y - previous.y);
                     match drag {
@@ -568,7 +577,17 @@ impl ApplicationHandler for App {
             } if !viewer.captured => {
                 if state == ElementState::Released {
                     viewer.drag = None;
+                    if viewer.click_start.take().is_some()
+                        && !viewer.click_moved
+                        && !viewer.renderer.ui_wants_mouse()
+                    {
+                        if let Some(p) = viewer.cursor {
+                            viewer.renderer.pick(p.x, p.y);
+                        }
+                    }
                 } else if !viewer.renderer.ui_wants_mouse() {
+                    viewer.click_start = viewer.cursor;
+                    viewer.click_moved = false;
                     viewer.zoom = None;
                     viewer.drag = Some(if !viewer.three_d_controls() || viewer.ctrl_down {
                         Drag::Pan
