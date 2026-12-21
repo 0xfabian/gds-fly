@@ -262,7 +262,7 @@ impl PhysicalScene {
                     .iter()
                     .map(|v| v.top)
                     .fold(f32::NEG_INFINITY, f32::max);
-                append_volumes(&mut result, index, volumes)?;
+                append_volumes(&mut result, index, volumes, matches!(structure.height, Height::Contact { .. }))?;
             }
             if matches!(structure.footprint, Footprint::Blanket { .. }) {
                 result.grid_z = f64::from(result.structures[index].top) + 0.001;
@@ -946,7 +946,7 @@ fn append_instanced_contact(
     out.structures[structure].bottom = lowest;
     out.structures[structure].top = spec.top;
     for draw in prepared {
-        append_meshes(out, structure, draw)?;
+        append_meshes(out, structure, draw, true)?;
     }
     Ok(Some((lowest, spec.top)))
 }
@@ -1006,7 +1006,7 @@ fn mesh_volumes(volumes: &[Volume], repair_overlaps: bool) -> Result<Vec<HeightM
     Ok(meshes)
 }
 
-fn append_volumes(out: &mut PhysicalScene, structure: usize, volumes: Vec<Volume>) -> Result<()> {
+fn append_volumes(out: &mut PhysicalScene, structure: usize, volumes: Vec<Volume>, contact: bool) -> Result<()> {
     let meshes = mesh_volumes(&volumes, false)?;
     append_meshes(
         out,
@@ -1015,19 +1015,60 @@ fn append_volumes(out: &mut PhysicalScene, structure: usize, volumes: Vec<Volume
             meshes,
             placement: Placement::Identity,
         },
+        contact,
     )
 }
 
-fn append_meshes(out: &mut PhysicalScene, structure: usize, draw: PreparedDraw) -> Result<()> {
+// Keep the expensive extrusion batched by height. Partition its triangle
+// soup into electrically independent ranges only after meshing. XY identity
+// intentionally ignores Z: all faces of a vertical contact share a footprint.
+fn contact_components(faces: Vec<FaceVertex>) -> Vec<Vec<FaceVertex>> {
+    fn root(parent: &mut [usize], mut i: usize) -> usize {
+        while parent[i] != i {
+            parent[i] = parent[parent[i]];
+            i = parent[i];
+        }
+        i
+    }
+    let count = faces.len() / 3;
+    debug_assert_eq!(faces.len() % 3, 0);
+    let mut parent: Vec<_> = (0..count).collect();
+    let mut points = HashMap::new();
+    for (i, triangle) in faces.chunks_exact(3).enumerate() {
+        for face in triangle {
+            let bits = |v: f64| if v == 0.0 { 0 } else { v.to_bits() };
+            let key = (bits(face.point.x), bits(face.point.y));
+            if let Some(&j) = points.get(&key) {
+                let a = root(&mut parent, i);
+                let b = root(&mut parent, j);
+                parent[a] = b;
+            } else {
+                points.insert(key, i);
+            }
+        }
+    }
+    let mut groups = BTreeMap::<usize, Vec<FaceVertex>>::new();
+    for (i, face) in faces.into_iter().enumerate() {
+        groups.entry(root(&mut parent, i / 3)).or_default().push(face);
+    }
+    groups.into_values().collect()
+}
+
+fn append_meshes(out: &mut PhysicalScene, structure: usize, draw: PreparedDraw, contact: bool) -> Result<()> {
     let style = &out.structures[structure];
     let bottom = style.bottom;
     let height = style.top - bottom;
     let mut placed_parts = Vec::new();
     for mesh in draw.meshes {
-        let start = u32::try_from(out.indices.len())?;
+        let mut parts = Vec::new();
         let mut low = DVec2::splat(f64::INFINITY);
         let mut high = DVec2::splat(f64::NEG_INFINITY);
-        for face in mesh.faces {
+        let components = if contact && out.connections.iter().any(|p| p.contains(&structure)) {
+            contact_components(mesh.faces)
+        } else { vec![mesh.faces] };
+        for component in components {
+            let start = u32::try_from(out.indices.len())?;
+            for face in component {
             if matches!(draw.placement, Placement::Identity) {
                 low = low.min(face.point);
                 high = high.max(face.point);
@@ -1043,12 +1084,13 @@ fn append_meshes(out: &mut PhysicalScene, structure: usize, draw: PreparedDraw) 
             });
             out.indices.push(u32::try_from(out.vertices.len() - 1)?);
         }
-        let part = LayerDraw {
-            layer: structure,
-            indices: start..u32::try_from(out.indices.len())?,
-        };
+            parts.push(LayerDraw {
+                layer: structure,
+                indices: start..u32::try_from(out.indices.len())?,
+            });
+        }
         match &draw.placement {
-            Placement::Instances { .. } => placed_parts.push(part),
+            Placement::Instances { .. } => placed_parts.extend(parts),
             Placement::Identity => {
                 let first = u32::try_from(out.instances.len())?;
                 out.instances.push(Instance {
@@ -1057,7 +1099,7 @@ fn append_meshes(out: &mut PhysicalScene, structure: usize, draw: PreparedDraw) 
                     bounds: [low.x as f32, low.y as f32, high.x as f32, high.y as f32],
                 });
                 out.draws.push(Draw {
-                    layers: vec![part],
+                    layers: parts,
                     instances: first..first + 1,
                     reflected: false,
                 });
