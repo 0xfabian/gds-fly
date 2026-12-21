@@ -7,7 +7,7 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use gds_fly::{
     geometry::PhysicalScene,
-    net::{HighlightMesh, NetScene},
+    net::{HiddenNets, HighlightMesh, NetScene},
     scene::{Draw, Instance, Vertex},
 };
 use glam::{Mat4, Vec2, Vec3, Vec4};
@@ -230,9 +230,10 @@ impl Renderer {
         let bottoms = self.gpu.structures.display_bottoms();
         let styles: Vec<_> = self.gpu.structures.styles.iter().enumerate().map(|(i,s)| (bottoms[i],s.top-s.bottom,s.visible && s.opacity>0.0)).collect();
         let net = self.gpu.net.clone();
+        let hidden = self.gpu.hidden.clone();
         let (tx,rx) = std::sync::mpsc::channel();
         self.pick_result = Some(rx);
-        std::thread::spawn(move || { let _ = tx.send(net.select(near, near+direction*100000.0, &styles)); });
+        std::thread::spawn(move || { let _ = tx.send(net.select_excluding(near, near+direction*100000.0, &styles, &hidden)); });
     }
 
     pub fn set_focus(&mut self, mesh: Option<HighlightMesh>) -> Result<()> {
@@ -243,6 +244,24 @@ impl Renderer {
         self.gpu.set_highlight(mesh);
         self.focus.last = Instant::now();
         Ok(())
+    }
+
+    pub fn hide_selected_net(&mut self) -> Result<()> {
+        if self.focus.target == 0.0 { return Ok(()); }
+        // The target identifies the current selection even during a crossfade.
+        let Some(index) = self.gpu.highlights.iter().position(|h| h.target == 1.0) else {
+            return Ok(());
+        };
+        let highlight = self.gpu.highlights.swap_remove(index);
+        self.gpu.hide_net(&highlight.mesh);
+        // No stale outgoing highlight may redraw geometry that was just hidden.
+        self.gpu.highlights.clear();
+        self.set_focus(None)
+    }
+
+    pub fn restore_hidden_nets(&mut self) -> Result<()> {
+        self.gpu.restore_hidden_nets();
+        self.set_focus(None)
     }
 
     fn advance_focus(&mut self, now: Instant) {
@@ -264,7 +283,11 @@ impl Renderer {
         mode: ProjectionMode,
     ) -> Result<()> {
         if let Some(result) = self.pick_result.as_ref().and_then(|r| r.try_recv().ok()) {
-            self.set_focus(result)?;
+            self.pick_result = None;
+            // A missed pick must not clear the current selection.
+            if let Some(mesh) = result {
+                self.set_focus(Some(mesh))?;
+            }
         }
         self.advance_focus(Instant::now());
         let Some(attachments) = self.attachments.as_ref() else {
@@ -453,6 +476,8 @@ struct Gpu {
     reflected_highlight_pipeline: wgpu::RenderPipeline,
     highlights: Vec<NetHighlight>,
     net: Arc<NetScene>,
+    hidden: Arc<HiddenNets>,
+    original_draws: Option<Vec<Draw>>,
     focus_fade: f32,
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
@@ -717,6 +742,8 @@ impl Gpu {
             highlight_layout: layout,
             reflected_highlight_pipeline,
             net,
+            hidden: Arc::new(HiddenNets::default()),
+            original_draws: None,
             highlights: Vec::new(),
             focus_fade: 0.0,
             vertices,
@@ -739,6 +766,32 @@ impl Gpu {
             structure_buffer,
             illustrative: scene.illustrative,
         })
+    }
+
+    fn hide_net(&mut self, mesh: &HighlightMesh) {
+        Arc::make_mut(&mut self.hidden).hide(mesh);
+        if self.original_draws.is_none() {
+            self.original_draws = Some(std::mem::take(&mut self.draws));
+        }
+        self.draws = self.hidden.filter_draws(self.original_draws.as_ref().unwrap());
+        self.rebuild_visible_draws();
+    }
+
+    fn restore_hidden_nets(&mut self) {
+        if let Some(draws) = self.original_draws.take() {
+            self.hidden = Arc::new(HiddenNets::default());
+            self.draws = draws;
+            self.rebuild_visible_draws();
+        }
+    }
+
+    fn rebuild_visible_draws(&mut self) {
+        self.culled_draws = self.draws.clone();
+        self.use_culled = false;
+        self.last_cull_matrix = None;
+        self.batches = Batches::from_draws_focused(
+            &self.draws, &self.structures, self.focus_fade > 0.0,
+        );
     }
 
     fn update_structures(&mut self) {

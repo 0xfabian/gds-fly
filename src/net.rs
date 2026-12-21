@@ -1,13 +1,87 @@
 //! Physical metal connectivity. Geometry remains instanced; the CPU index stores
 //! only a shape range, placement, and world-space bounds per conductor.
-use std::{ops::Range, sync::OnceLock};
+use std::{collections::BTreeMap, ops::Range, sync::OnceLock};
 use glam::{Vec2, Vec3};
-use crate::{geometry::PhysicalScene, scene::{Vertex, Instance, Draw}};
+use crate::{geometry::PhysicalScene, scene::{Vertex, Instance, Draw, LayerDraw}};
 
 #[derive(PartialEq, Eq)]
 pub struct HighlightMesh { pub parts: Vec<HighlightPart> }
 #[derive(PartialEq, Eq)]
 pub struct HighlightPart { pub layer: usize, pub indices: Range<u32>, pub instance: u32, pub reflected: bool }
+/// Hidden index ranges keyed by original placement, not by shared cell mesh.
+#[derive(Clone, Default)]
+pub struct HiddenNets {
+    ranges: BTreeMap<u32, Vec<Range<u32>>>,
+}
+
+impl HiddenNets {
+    pub fn hide(&mut self, mesh: &HighlightMesh) {
+        for part in &mesh.parts {
+            let ranges = self.ranges.entry(part.instance).or_default();
+            ranges.push(part.indices.clone());
+        }
+        for ranges in self.ranges.values_mut() {
+            ranges.sort_unstable_by_key(|r| r.start);
+            let mut merged: Vec<Range<u32>> = Vec::new();
+            for range in ranges.drain(..) {
+                if let Some(last) = merged.last_mut().filter(|last| range.start <= last.end) {
+                    last.end = last.end.max(range.end);
+                } else {
+                    merged.push(range);
+                }
+            }
+            *ranges = merged;
+        }
+    }
+
+    fn contains(&self, instance: u32, indices: &Range<u32>) -> bool {
+        self.ranges.get(&instance).is_some_and(|ranges| {
+            let i = ranges.partition_point(|r| r.end <= indices.start);
+            ranges.get(i).is_some_and(|r| r.start < indices.end)
+        })
+    }
+
+    /// Keep unaffected placement runs instanced; split only affected placements.
+    /// Each placement appears at most once per input draw, so the existing
+    /// frustum-culling instance buffer remains large enough.
+    pub fn filter_draws(&self, draws: &[Draw]) -> Vec<Draw> {
+        let mut result = Vec::new();
+        for draw in draws {
+            let mut start = draw.instances.start;
+            for (&instance, hidden) in self.ranges.range(draw.instances.clone()) {
+                if start < instance {
+                    result.push(Draw { instances: start..instance, ..draw.clone() });
+                }
+                let mut layers = Vec::new();
+                for part in &draw.layers {
+                    let mut first = part.indices.start;
+                    let first_hidden = hidden.partition_point(|r| r.end <= first);
+                    for range in &hidden[first_hidden..] {
+                        if range.end <= first { continue; }
+                        if range.start >= part.indices.end { break; }
+                        if first < range.start {
+                            layers.push(LayerDraw { layer: part.layer, indices: first..range.start });
+                        }
+                        first = first.max(range.end);
+                        if first >= part.indices.end { break; }
+                    }
+                    if first < part.indices.end {
+                        layers.push(LayerDraw { layer: part.layer, indices: first..part.indices.end });
+                    }
+                }
+                if !layers.is_empty() {
+                    result.push(Draw { layers, instances: instance..instance+1, reflected: draw.reflected });
+                }
+                start = instance + 1;
+            }
+            if start < draw.instances.end {
+                result.push(Draw { instances: start..draw.instances.end, ..draw.clone() });
+            }
+        }
+        result
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Bounds { lo: Vec2, hi: Vec2 }
 impl Bounds {
@@ -85,6 +159,10 @@ impl NetScene {
         self.faces(s).filter(|f| f[0].normal[2]>0.5).map(|f| f.map(|v| xy(v,self.instances[s.instance]))).collect()
     }
     pub fn select(&self, near: Vec3, far: Vec3, styles: &[(f32,f32,bool)]) -> Option<HighlightMesh> {
+        self.select_excluding(near, far, styles, &HiddenNets::default())
+    }
+
+    pub fn select_excluding(&self, near: Vec3, far: Vec3, styles: &[(f32,f32,bool)], hidden: &HiddenNets) -> Option<HighlightMesh> {
         let index = self.index();
         let root = index.nodes.first()?;
         let direction = far-near;
@@ -111,7 +189,7 @@ impl NetScene {
         let mut best=f32::INFINITY; let mut seed=None;
         for id in candidates.drain(..) {
             let s=&index.shapes[id]; let (bottom,thickness,visible)=styles[s.layer];
-            if !visible { continue; }
+            if !visible || hidden.contains(s.instance as u32, &s.indices) { continue; }
             for face in self.faces(s) {
                 let triangle=face.map(|v| xy(v,self.instances[s.instance]).extend(bottom+v.position[2]*thickness));
                 if let Some(t)=ray_triangle(near,far-near,triangle) { if t<best { best=t; seed=Some(id); } }
@@ -126,7 +204,7 @@ impl NetScene {
             index.query(s.bounds.expanded(), &mut candidates);
             for id in candidates.drain(..) {
                 let other=&index.shapes[id];
-                if seen[id] || !(s.layer==other.layer || self.links.iter().any(|p| p.contains(&s.layer)&&p.contains(&other.layer))) { continue; }
+                if seen[id] || hidden.contains(other.instance as u32, &other.indices) || !(s.layer==other.layer || self.links.iter().any(|p| p.contains(&s.layer)&&p.contains(&other.layer))) { continue; }
                 let b=self.footprint(other);
                 if footprint.iter().any(|a| b.iter().any(|b| touches(*a,*b))) { seen[id]=true; queue.push(id); }
             }
@@ -166,6 +244,54 @@ fn touches(a:[Vec2;3],b:[Vec2;3])->bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn hiding_is_per_placement_and_preserves_unaffected_ranges() {
+        let mut hidden = HiddenNets::default();
+        for indices in [3..6, 6..9] {
+            hidden.hide(&HighlightMesh { parts: vec![HighlightPart {
+                layer: 0, indices, instance: 5, reflected: true,
+            }] });
+        }
+        let draws = vec![Draw {
+            layers: vec![
+                LayerDraw { layer: 0, indices: 0..12 },
+                LayerDraw { layer: 1, indices: 12..18 },
+            ],
+            instances: 4..7,
+            reflected: true,
+        }];
+        let filtered = hidden.filter_draws(&draws);
+        assert_eq!(filtered.len(), 3);
+        assert_eq!(filtered[0].instances, 4..5);
+        assert_eq!(filtered[1].instances, 5..6);
+        assert_eq!(filtered[2].instances, 6..7);
+        let ranges: Vec<_> = filtered[1].layers.iter().map(|p| p.indices.clone()).collect();
+        assert_eq!(ranges, vec![0..3, 9..12, 12..18]);
+        assert!(filtered.iter().all(|d| d.reflected));
+        assert!(hidden.contains(5, &(3..9)));
+        assert!(!hidden.contains(4, &(3..9)));
+        assert!(!hidden.contains(5, &(9..12)));
+        assert!(!hidden.contains(5, &(0..3)));
+    }
+
+    #[test]
+    fn hiding_a_whole_placement_drops_its_draw() {
+        let mut hidden = HiddenNets::default();
+        hidden.hide(&HighlightMesh { parts: vec![HighlightPart {
+            layer: 0, indices: 0..6, instance: 0, reflected: false,
+        }] });
+        let draws = vec![Draw {
+            layers: vec![LayerDraw { layer: 0, indices: 0..6 }],
+            instances: 0..2,
+            reflected: false,
+        }];
+        let filtered = hidden.filter_draws(&draws);
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].instances, 1..2);
+        let restored = HiddenNets::default().filter_draws(&draws);
+        assert_eq!(restored[0].instances, 0..2);
+    }
+
     #[test]
     fn footprint_contacts_are_not_just_bounding_boxes() {
         let a=[Vec2::ZERO,Vec2::X,Vec2::Y];

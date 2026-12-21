@@ -505,6 +505,16 @@ impl ApplicationHandler for App {
                 let pressed = event.state == ElementState::Pressed;
                 if event.physical_key == PhysicalKey::Code(KeyCode::Escape) && pressed {
                     let _ = viewer.renderer.set_focus(None);
+                } else if event.physical_key == PhysicalKey::Code(KeyCode::KeyH)
+                    && pressed
+                    && !event.repeat
+                {
+                    let _ = viewer.renderer.hide_selected_net();
+                } else if event.physical_key == PhysicalKey::Code(KeyCode::KeyR)
+                    && pressed
+                    && !event.repeat
+                {
+                    let _ = viewer.renderer.restore_hidden_nets();
                 } else if event.physical_key == PhysicalKey::Code(KeyCode::KeyT)
                     && pressed
                     && !event.repeat
